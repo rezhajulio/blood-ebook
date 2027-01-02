@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `book.parse_book` parses a book once into a `ParsedBook` handle;
+  `parsed.chapter(index)` and `parsed.resource(path)` then answer
+  exactly what `chapter_at` and `resource_at` answer, without
+  re-reading the container, package document, contents, or
+  encryption file on every fetch. On a synthetic 400-chapter book,
+  9,000 fetches drop from about 37 s to about 0.03 s after a
+  one-time parse of about 0.06 s. The handle copies the archive
+  (its compressed entries, roughly the book file's size), so
+  while the caller still holds the book's bytes, peak memory is
+  roughly twice the book file's size, both copies in the wasm
+  heap in a WebAssembly build. The byte-at-a-time functions are
+  unchanged.
+
 ### Changed
 
 - The shared test books move to a test-only package wired through
@@ -26,20 +41,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   rejected as a chapter before and is now an ordinary entry that
   `raw_entry` will read.
 
-### Added
+### Fixed
 
-- `book.parse_book` parses a book once into a `ParsedBook` handle;
-  `parsed.chapter(index)` and `parsed.resource(path)` then answer
-  exactly what `chapter_at` and `resource_at` answer, without
-  re-reading the container, package document, contents, or
-  encryption file on every fetch. On a synthetic 400-chapter book,
-  9,000 fetches drop from about 37 s to about 0.03 s after a
-  one-time parse of about 0.06 s. The handle copies the archive
-  (its compressed entries, roughly the book file's size), so
-  while the caller still holds the book's bytes, peak memory is
-  roughly twice the book file's size, both copies in the wasm
-  heap in a WebAssembly build. The byte-at-a-time functions are
-  unchanged.
+- `raw_entry` now applies the same manifest font-type lock check
+  as `open`: a font scramble naming a non-font, or a path the
+  manifest does not declare, locks the whole book on both paths.
+  Before, `raw_entry` could return entries from a book `open`
+  refused as locked.
+- The CBZ full-open page limit no longer hides its fixed 32 MiB
+  value behind a conditional that could never pick the other
+  branch. Behavior is unchanged.
 
 ## [0.1.2] - 2027-01-02
 

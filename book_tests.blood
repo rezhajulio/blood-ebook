@@ -694,6 +694,95 @@ test "raw_entry refuses drm-locked books" {
     assert !res.ok && res.error == "locked"
 }
 
+test "raw_entry applies the manifest font-type lock check open does" {
+    // A font scramble naming a chapter, or a path the manifest
+    // does not declare at all, is a lock wearing a font
+    // scramble's clothes: open refuses, so raw_entry must too,
+    // for every entry, not just the scrambled one.
+    for uri in ["EPUB/ch1.xhtml", "EPUB/ghost.ttf"] {
+        let archive = zip.Archive.new()
+        assert ebook.testsupport.add_entry(mut archive, "mimetype", "application/epub+zip", .Stored)
+        assert ebook.testsupport.add_entry(mut archive, "META-INF/container.xml",
+            "<container><rootfiles><rootfile full-path=\"EPUB/content.opf\"/></rootfiles></container>",
+            .Deflated)
+        assert ebook.testsupport.add_entry(mut archive, "META-INF/encryption.xml",
+            "<encryption xmlns=\"urn:oasis:names:tc:opendocument:xmlns:container\" xmlns:enc=\"http://www.w3.org/2001/04/xmlenc#\"><enc:EncryptedData><enc:EncryptionMethod Algorithm=\"http://www.idpf.org/2008/embedding\"/><enc:CipherData><enc:CipherReference URI=\"$uri\"/></enc:CipherData></enc:EncryptedData></encryption>",
+            .Deflated)
+        assert ebook.testsupport.add_entry(mut archive, "EPUB/content.opf",
+            "<package><metadata><dc:title>Locked</dc:title></metadata><manifest><item id=\"c1\" href=\"ch1.xhtml\" media-type=\"application/xhtml+xml\"/><item id=\"p1\" href=\"pic.png\" media-type=\"image/png\"/></manifest><spine><itemref idref=\"c1\"/></spine></package>",
+            .Deflated)
+        assert ebook.testsupport.add_entry(mut archive, "EPUB/ch1.xhtml",
+            "<html><body><p>Secret</p></body></html>", .Deflated)
+        assert ebook.testsupport.add_entry(mut archive, "EPUB/pic.png", "secret-png", .Stored)
+        let bytes = archive.to_bytes()
+
+        let book = open(bytes)
+        assert !book.ok && book.error == "locked"
+
+        let ch = raw_entry(bytes, RawEntryRequest {
+            path: "EPUB/ch1.xhtml", kind: "chapter", media_type: "", scheme: "", identifier: "",
+        })
+        assert !ch.ok && ch.error == "locked"
+
+        let res = raw_entry(bytes, RawEntryRequest {
+            path: "EPUB/pic.png", kind: "resource", media_type: "image/png", scheme: "", identifier: "",
+        })
+        assert !res.ok && res.error == "locked"
+    }
+}
+
+test "raw_entry answers not_a_book, like open, when the package document is missing" {
+    // Container plus a scramble but no package document:
+    // malformed, not locked, from both paths.
+    let archive = zip.Archive.new()
+    assert ebook.testsupport.add_entry(mut archive, "mimetype", "application/epub+zip", .Stored)
+    assert ebook.testsupport.add_entry(mut archive, "META-INF/container.xml",
+        "<container><rootfiles><rootfile full-path=\"EPUB/content.opf\"/></rootfiles></container>",
+        .Deflated)
+    assert ebook.testsupport.add_entry(mut archive, "META-INF/encryption.xml",
+        "<encryption xmlns=\"urn:oasis:names:tc:opendocument:xmlns:container\" xmlns:enc=\"http://www.w3.org/2001/04/xmlenc#\"><enc:EncryptedData><enc:EncryptionMethod Algorithm=\"http://www.idpf.org/2008/embedding\"/><enc:CipherData><enc:CipherReference URI=\"EPUB/font.ttf\"/></enc:CipherData></enc:EncryptedData></encryption>",
+        .Deflated)
+    assert ebook.testsupport.add_entry(mut archive, "EPUB/ch1.xhtml",
+        "<html><body><p>Secret</p></body></html>", .Deflated)
+    let bytes = archive.to_bytes()
+
+    let book = open(bytes)
+    assert !book.ok && book.error == "not_a_book"
+
+    let ch = raw_entry(bytes, RawEntryRequest {
+        path: "EPUB/ch1.xhtml", kind: "chapter", media_type: "", scheme: "", identifier: "",
+    })
+    assert !ch.ok && ch.error == "not_a_book"
+}
+
+test "raw_entry answers not_a_book, like open, for a stray closing item tag" {
+    // A manifest with only a stray </item> has no items:
+    // malformed, not locked, from both paths. The closing
+    // tag must not count as a manifest item.
+    let archive = zip.Archive.new()
+    assert ebook.testsupport.add_entry(mut archive, "mimetype", "application/epub+zip", .Stored)
+    assert ebook.testsupport.add_entry(mut archive, "META-INF/container.xml",
+        "<container><rootfiles><rootfile full-path=\"EPUB/content.opf\"/></rootfiles></container>",
+        .Deflated)
+    assert ebook.testsupport.add_entry(mut archive, "META-INF/encryption.xml",
+        "<encryption xmlns=\"urn:oasis:names:tc:opendocument:xmlns:container\" xmlns:enc=\"http://www.w3.org/2001/04/xmlenc#\"><enc:EncryptedData><enc:EncryptionMethod Algorithm=\"http://www.idpf.org/2008/embedding\"/><enc:CipherData><enc:CipherReference URI=\"EPUB/font.ttf\"/></enc:CipherData></enc:EncryptedData></encryption>",
+        .Deflated)
+    assert ebook.testsupport.add_entry(mut archive, "EPUB/content.opf",
+        "<package><manifest></item></manifest></package>",
+        .Deflated)
+    assert ebook.testsupport.add_entry(mut archive, "EPUB/ch1.xhtml",
+        "<html><body><p>Secret</p></body></html>", .Deflated)
+    let bytes = archive.to_bytes()
+
+    let book = open(bytes)
+    assert !book.ok && book.error == "not_a_book"
+
+    let ch = raw_entry(bytes, RawEntryRequest {
+        path: "EPUB/ch1.xhtml", kind: "chapter", media_type: "", scheme: "", identifier: "",
+    })
+    assert !ch.ok && ch.error == "not_a_book"
+}
+
 test "cbz normalizes dot-slash paths and rejects traversal entries" {
     let archive = zip.Archive.new()
     assert ebook.testsupport.add_entry(mut archive, "./page1.png", "dot-slash-img", .Stored)

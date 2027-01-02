@@ -1106,6 +1106,87 @@ priv fn check_encryption(archive: zip.Archive) -> (bool, Vec<ebook.fonts.Scrambl
     (true, scrambled)
 }
 
+// The package document container.xml names, or "" when there
+// is no container or it names no rootfile. A container can name
+// other renditions beside the book; the package document is the
+// one that says so.
+priv fn opf_path_of(container: str) -> str {
+    let opf_path = ""
+    let first_path = ""
+    for ev in ebook.internal.parse_xml(container) {
+        if (ev.kind == 0 || ev.kind == 2) && ev.name == "rootfile" {
+            let written = ebook.internal.attr_of(ev, "full-path")
+            if written.is_empty() {
+                continue
+            }
+            let path = ebook.internal.resolve("", written)
+            if first_path.is_empty() {
+                first_path = path.clone()
+            }
+            let kind = ebook.internal.attr_of(ev, "media-type")
+            if kind.is_empty()
+                || kind == "application/oebps-package+xml" {
+                opf_path = path
+                break
+            }
+        }
+    }
+    if opf_path.is_empty() {
+        opf_path = first_path
+    }
+    opf_path
+}
+
+// Just the manifest items of the package document, for callers
+// that need the manifest without the whole book around it.
+priv fn item_of(ev: ebook.internal.Ev, base: str) -> Item {
+    Item {
+        id: ebook.internal.attr_of(ev, "id"),
+        href: ebook.internal.resolve(base, ebook.internal.attr_of(ev, "href")),
+        media_type: ebook.internal.attr_of(ev, "media-type"),
+        properties: ebook.internal.attr_of(ev, "properties"),
+        media_overlay: ebook.internal.attr_of(ev, "media-overlay"),
+    }
+}
+
+priv fn manifest_items_of(archive: zip.Archive, opf_path: str) -> Vec<Item> {
+    let items: Vec<Item> = []
+    if opf_path.is_empty() {
+        return items
+    }
+    let base = ebook.internal.dir_of(opf_path)
+    for ev in ebook.internal.parse_xml(entry_text(archive, opf_path)) {
+        if (ev.kind == 0 || ev.kind == 2) && ev.name == "item" {
+            items.push(item_of(ev, base))
+        }
+    }
+    items
+}
+
+// A scramble naming anything but a font in the manifest is a
+// lock wearing a font scramble's clothes. Every manifest item
+// pointing at that path must declare a font type.
+priv fn scrambled_are_fonts(
+    scrambled: Vec<ebook.fonts.Scrambled>, items: Vec<Item>,
+) -> bool {
+    for entry in scrambled {
+        let matched_any = false
+        let all_font = true
+        for item in items {
+            if item.href == entry.path {
+                matched_any = true
+                if !ebook.fonts.is_font_type(item.media_type) {
+                    all_font = false
+                }
+            }
+        }
+        if !matched_any || !all_font {
+            return false
+        }
+    }
+    true
+}
+
 // A Windows drive prefix starting one path segment: `C:` alone
 // (drive-absolute, `C:/x`) or glued to a name (drive-relative,
 // `C:evil.png`).
@@ -1147,8 +1228,12 @@ priv fn find_zip_entry(archive: zip.Archive, path: str) -> Option<str> {
 }
 
 /// Read one already-known ZIP entry directly without re-parsing
-/// container, package metadata, contents, or encryption XML.
-/// Refuses DRM-locked archives before reading any entry.
+/// the book's contents. When encryption.xml declares a font
+/// scramble, the container and package document are read for
+/// the lock check. Refuses DRM-locked archives
+/// before reading any entry, applying the same manifest
+/// font-type lock check as `open` when encryption.xml declares
+/// a font scramble.
 /// For `kind == "chapter"`, decodes text under the 64 MiB chapter cap.
 /// For `kind == "resource"`, reads bytes under `resource_cap` (inferring
 /// `media_type` from `req.path` / `req.scheme` when `req.media_type` is
@@ -1163,6 +1248,28 @@ pub fn raw_entry(data: [u8], req: RawEntryRequest) -> RawEntryReply {
     let enc = check_encryption(archive)
     if !enc.0 {
         return empty_raw_entry("locked")
+    }
+    // The same manifest font-type lock check open applies: a
+    // scramble naming a non-font, or a path the manifest does
+    // not declare, locks the whole book, not just that entry.
+    // No container means a CBZ, which open reads without a
+    // manifest, so there is nothing to check against.
+    let container = if enc.1.len() > 0 {
+        entry_text(archive, "META-INF/container.xml")
+    } else {
+        ""
+    }
+    if enc.1.len() > 0 && !container.is_empty() {
+        let items = manifest_items_of(archive, opf_path_of(container))
+        // No package document, or an empty manifest, is a
+        // malformed book, not a locked one: open answers
+        // not_a_book for the same bytes.
+        if items.len() == 0 {
+            return empty_raw_entry("not_a_book")
+        }
+        if !scrambled_are_fonts(enc.1, items) {
+            return empty_raw_entry("locked")
+        }
     }
     if req.kind == "chapter" {
         if req.path.starts_with(synthetic_cbz_prefix())
@@ -1717,7 +1824,9 @@ priv fn parse_cbz(archive: zip.Archive, mode: Mode) -> Parsed {
                 size: img.size,
             })
         } else if mode.resources && budget > 0 {
-            let limit = if cbz_cap < 33554432 { cbz_cap } else { 33554432 }
+            // Full open reads at most 32 MiB of one page, half
+            // the 64 MiB cap a single requested page gets.
+            let limit: u64 = 33554432
             let allowed = if limit < budget { limit } else { budget }
             let bytes = entry_bytes_capped(archive, img.raw_path, allowed)
             if bytes.len() > 0 && bytes.len() <= allowed {
@@ -1814,31 +1923,7 @@ priv fn parse_archive(archive: zip.Archive, mode: Mode) -> Parsed {
     if container.is_empty() {
         return parse_cbz(archive, mode)
     }
-    let opf_path = ""
-    let first_path = ""
-    for ev in ebook.internal.parse_xml(container) {
-        if ev.name == "rootfile" {
-            let written = ebook.internal.attr_of(ev, "full-path")
-            if written.is_empty() {
-                continue
-            }
-            let path = ebook.internal.resolve("", written)
-            if first_path.is_empty() {
-                first_path = path.clone()
-            }
-            // A container can name other renditions beside the
-            // book; the package document is the one that says so.
-            let kind = ebook.internal.attr_of(ev, "media-type")
-            if kind.is_empty()
-                || kind == "application/oebps-package+xml" {
-                opf_path = path
-                break
-            }
-        }
-    }
-    if opf_path.is_empty() {
-        opf_path = first_path
-    }
+    let opf_path = opf_path_of(container)
     if opf_path.is_empty() {
         return parsed_empty("not_a_book")
     }
@@ -1924,13 +2009,7 @@ priv fn parse_archive(archive: zip.Archive, mode: Mode) -> Parsed {
                 unique_id = ebook.internal.attr_of(ev, "unique-identifier")
             }
             if ev.name == "item" {
-                items.push(Item {
-                    id: ebook.internal.attr_of(ev, "id"),
-                    href: ebook.internal.resolve(base, ebook.internal.attr_of(ev, "href")),
-                    media_type: ebook.internal.attr_of(ev, "media-type"),
-                    properties: ebook.internal.attr_of(ev, "properties"),
-                    media_overlay: ebook.internal.attr_of(ev, "media-overlay"),
-                })
+                items.push(item_of(ev, base))
             }
             if ev.name == "spine" {
                 ncx_id = ebook.internal.attr_of(ev, "toc")
@@ -2136,23 +2215,8 @@ priv fn parse_archive(archive: zip.Archive, mode: Mode) -> Parsed {
     if items.len() == 0 || spine.len() == 0 {
         return parsed_empty("not_a_book")
     }
-    // A scramble naming anything but a font in the manifest is a
-    // lock wearing a font scramble's clothes. Every manifest item
-    // pointing at that path must declare a font type.
-    for entry in scrambled {
-        let matched_any = false
-        let all_font = true
-        for item in items {
-            if item.href == entry.path {
-                matched_any = true
-                if !ebook.fonts.is_font_type(item.media_type) {
-                    all_font = false
-                }
-            }
-        }
-        if !matched_any || !all_font {
-            return parsed_empty("locked")
-        }
+    if !scrambled_are_fonts(scrambled, items) {
+        return parsed_empty("locked")
     }
     let by_id = Map.new<str, u64>()
     for i in 0..items.len() {
