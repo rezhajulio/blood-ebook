@@ -259,7 +259,7 @@ fetch `test_deps`, so consumers never see it.
 - A ZIP with no `META-INF/container.xml` is read as a CBZ: at most
   2,000 image pages (`.jpg`, `.jpeg`, `.png`, `.webp`, `.gif`,
   `.avif`, `.bmp`), sorted in natural path order, each page a
-  synthetic chapter with href `.lembar-cbz-page-NNNN.xhtml` and no
+  synthetic chapter with href `.ebook-cbz-page-NNNN.xhtml` and no
   words or narration. Hidden (dot), `__MACOSX`, `..`, and backslash
   entries are skipped. Metadata comes from `comicinfo.xml` at the root
   or one folder deep, capped at 1 MiB (1,048,576 bytes); a missing

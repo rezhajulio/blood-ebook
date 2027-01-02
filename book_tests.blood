@@ -559,7 +559,7 @@ test "cbz opens with natural page ordering and skips macOS junk" {
     assert book.resources[0].path == "page1.png"
     assert book.resources[1].path == "page2.png"
     assert book.resources[2].path == "page10.png"
-    assert book.chapters[0].href == ".lembar-cbz-page-0001.xhtml"
+    assert book.chapters[0].href == ".ebook-cbz-page-0001.xhtml"
     assert book.chapters[0].title == "Page 1"
     assert book.chapters[0].cfi == "epubcfi(/6/2!/4)"
     assert book.chapters[2].cfi == "epubcfi(/6/6!/4)"
@@ -613,7 +613,7 @@ test "cbz works with open_index, chapter_at, resource_at, raw_entry, locations, 
 
     let ch = chapter_at(bytes, 1)
     assert ch.ok
-    assert ch.chapter.href == ".lembar-cbz-page-0002.xhtml"
+    assert ch.chapter.href == ".ebook-cbz-page-0002.xhtml"
     assert ch.chapter.html.contains("src=\"p2.jpg\"")
     assert !chapter_at(bytes, 5).ok
 
@@ -788,17 +788,17 @@ test "one hostile entry does not close the whole cbz" {
     assert !raw_drive.ok && raw_drive.error == "not_found"
 }
 
-test "cbz prevents synthetic chapter spoofing via .lembar-cbz namespace" {
+test "cbz prevents synthetic chapter spoofing via .ebook-cbz namespace" {
     let archive = zip.Archive.new()
     assert ebook.testsupport.add_entry(mut archive, "page1.png", "real-img", .Stored)
-    assert ebook.testsupport.add_entry(mut archive, ".lembar-cbz-page-0001.xhtml",
+    assert ebook.testsupport.add_entry(mut archive, ".ebook-cbz-page-0001.xhtml",
         "<html><body><script>evil()</script><p>Hijacked</p></body></html>", .Stored)
     let bytes = archive.to_bytes()
 
     let index = open_index(bytes)
     assert index.ok
     assert index.chapters.len() == 1
-    assert index.chapters[0].href == ".lembar-cbz-page-0001.xhtml"
+    assert index.chapters[0].href == ".ebook-cbz-page-0001.xhtml"
     assert index.chapters[0].html.contains("src=\"page1.png\"")
     assert !index.chapters[0].html.contains("Hijacked")
 
@@ -808,7 +808,7 @@ test "cbz prevents synthetic chapter spoofing via .lembar-cbz namespace" {
     assert !ch.chapter.html.contains("Hijacked")
 
     let raw_spoof = raw_entry(bytes, RawEntryRequest {
-        path: ".lembar-cbz-page-0001.xhtml",
+        path: ".ebook-cbz-page-0001.xhtml",
         kind: "chapter",
         media_type: "",
         scheme: "",
