@@ -35,7 +35,7 @@ It powers https://lembar.rezhajul.io.
 ## Install
 
 ```sh
-blood pkg add github:rezhajulio/blood-ebook@v0.1.2 --name ebook
+blood pkg add github:rezhajulio/blood-ebook@v0.2.0 --name ebook
 ```
 
 `--name` is required: the repository name differs from the package name.
@@ -43,7 +43,7 @@ blood pkg add github:rezhajulio/blood-ebook@v0.1.2 --name ebook
 Or declare the dependency in a manifest:
 
 ```blood
-Dep { name: "ebook", source: .Git { url: "https://github.com/rezhajulio/blood-ebook.git", tag: "v0.1.2" }, caps: [] }
+Dep { name: "ebook", source: .Git { url: "https://github.com/rezhajulio/blood-ebook.git", tag: "v0.2.0" }, caps: [] }
 ```
 
 Then run `blood pkg lock`; the lockfile pins the commit and content hash.
