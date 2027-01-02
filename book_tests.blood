@@ -829,4 +829,198 @@ test "cbz caps collected pages at 2000" {
     assert book.resources.len() == 2000
 }
 
+test "parsed handle answers like chapter_at and resource_at" {
+    let bytes = ebook.testsupport.small_book_bytes()
+    let parsed = parse_book(bytes)
+    assert parsed.book.ok
+    assert parsed.book.title == open_index(bytes).title
+    assert parsed.book.chapters.len() == open_index(bytes).chapters.len()
+    for i in 0..parsed.book.chapters.len() {
+        let want = chapter_at(bytes, i)
+        let got = parsed.chapter(i)
+        assert got.ok == want.ok
+        assert got.chapter.href == want.chapter.href
+        assert got.chapter.title == want.chapter.title
+        assert got.chapter.html == want.chapter.html
+        assert got.chapter.words == want.chapter.words
+        assert got.chapter.cfi == want.chapter.cfi
+        assert got.chapter.linear == want.chapter.linear
+    }
+    assert !parsed.chapter(99).ok
+    assert parsed.chapter(99).error == "not_found"
+    for listed in parsed.book.resources {
+        let want = resource_at(bytes, listed.path)
+        let got = parsed.resource(listed.path)
+        assert got.ok == want.ok
+        assert got.resource.path == want.resource.path
+        assert got.resource.media_type == want.resource.media_type
+        assert got.resource.data == want.resource.data
+        assert got.resource.size == want.resource.size
+    }
+    assert !parsed.resource("EPUB/nope.png").ok
+    assert parsed.resource("EPUB/nope.png").error == "not_found"
+    // Fetching twice from one handle answers the same twice.
+    assert parsed.chapter(0).chapter.html
+        == parsed.chapter(0).chapter.html
+}
 
+test "parsed handle works for cbz and refuses junk like open" {
+    let archive = zip.Archive.new()
+    assert ebook.testsupport.add_entry(mut archive, "./page1.png", "img1", .Stored)
+    assert ebook.testsupport.add_entry(mut archive, "folder/page2.jpg", "img2", .Deflated)
+    let bytes = archive.to_bytes()
+    let parsed = parse_book(bytes)
+    assert parsed.book.ok
+    assert parsed.book.chapters.len() == 2
+    for i in 0..2 {
+        let want = chapter_at(bytes, i)
+        let got = parsed.chapter(i)
+        assert got.ok && got.chapter.href == want.chapter.href
+        assert got.chapter.html == want.chapter.html
+        assert got.chapter.cfi == want.chapter.cfi
+    }
+    let want = resource_at(bytes, "folder/page2.jpg")
+    let got = parsed.resource("folder/page2.jpg")
+    assert got.ok && got.resource.data == want.resource.data
+    assert got.resource.media_type == want.resource.media_type
+    assert !parsed.resource("missing.jpg").ok
+
+    let junk = parse_book(std.bytes.of_str("not a zip at all"))
+    assert !junk.book.ok && junk.book.error == "not_a_book"
+    assert !junk.chapter(0).ok && junk.chapter(0).error == "not_a_book"
+    assert !junk.resource("x.png").ok
+        && junk.resource("x.png").error == "not_a_book"
+}
+
+test "parsed handle unscrambles an idpf font like resource_at" {
+    let font: Vec<u8> = []
+    for i in 0..2100 {
+        font.push((i % 251).to_u8())
+    }
+    let ident = "urn:uuid:12345678-1234-1234-1234-123456789abc"
+    let archive = zip.Archive.new()
+    assert ebook.testsupport.add_entry(mut archive, "mimetype", "application/epub+zip", .Stored)
+    assert ebook.testsupport.add_entry(mut archive, "META-INF/container.xml",
+        "<container><rootfiles><rootfile full-path=\"EPUB/content.opf\"/></rootfiles></container>",
+        .Deflated)
+    assert ebook.testsupport.add_entry(mut archive, "META-INF/encryption.xml",
+        "<encryption xmlns=\"urn:oasis:names:tc:opendocument:xmlns:container\" xmlns:enc=\"http://www.w3.org/2001/04/xmlenc#\"><enc:EncryptedData><enc:EncryptionMethod Algorithm=\"http://www.idpf.org/2008/embedding\"/><enc:CipherData><enc:CipherReference URI=\"EPUB/font.woff2\"/></enc:CipherData></enc:EncryptedData></encryption>",
+        .Deflated)
+    assert ebook.testsupport.add_entry(mut archive, "EPUB/content.opf",
+        "<package unique-identifier=\"id\"><metadata><dc:identifier id=\"id\">$ident</dc:identifier><dc:title>Font Book</dc:title></metadata><manifest><item id=\"c1\" href=\"ch1.xhtml\" media-type=\"application/xhtml+xml\"/><item id=\"f\" href=\"font.woff2\" media-type=\"font/woff2\"/></manifest><spine><itemref idref=\"c1\"/></spine></package>",
+        .Deflated)
+    assert ebook.testsupport.add_entry(mut archive, "EPUB/ch1.xhtml",
+        "<html><body><p>Font test</p></body></html>", .Deflated)
+    let scrambled_bytes = ebook.fonts.unscramble(font, "idpf", ident)
+    assert ebook.testsupport.add_entry_bytes(mut archive, "EPUB/font.woff2", scrambled_bytes, .Deflated)
+    let bytes = archive.to_bytes()
+
+    let parsed = parse_book(bytes)
+    assert parsed.book.ok
+    let got = parsed.resource("EPUB/font.woff2")
+    let want = resource_at(bytes, "EPUB/font.woff2")
+    assert got.ok && want.ok
+    assert got.resource.data == want.resource.data
+    assert got.resource.size == want.resource.size
+    // And what comes back is the font itself, not the scramble.
+    assert got.resource.data
+        == std.enc.base64_str(font.view_of(), .Standard)
+    assert got.resource.size == font.len()
+}
+
+test "parsed handle stays locked when a scramble names a chapter" {
+    // An idpf scramble naming a non-font manifest item is a lock
+    // wearing a font scramble's clothes; the handle must refuse
+    // chapter and resource fetches with "locked", like chapter_at.
+    let archive = zip.Archive.new()
+    assert ebook.testsupport.add_entry(mut archive, "mimetype", "application/epub+zip", .Stored)
+    assert ebook.testsupport.add_entry(mut archive, "META-INF/container.xml",
+        "<container><rootfiles><rootfile full-path=\"EPUB/content.opf\"/></rootfiles></container>",
+        .Deflated)
+    assert ebook.testsupport.add_entry(mut archive, "META-INF/encryption.xml",
+        "<encryption xmlns=\"urn:oasis:names:tc:opendocument:xmlns:container\" xmlns:enc=\"http://www.w3.org/2001/04/xmlenc#\"><enc:EncryptedData><enc:EncryptionMethod Algorithm=\"http://www.idpf.org/2008/embedding\"/><enc:CipherData><enc:CipherReference URI=\"EPUB/ch1.xhtml\"/></enc:CipherData></enc:EncryptedData></encryption>",
+        .Deflated)
+    assert ebook.testsupport.add_entry(mut archive, "EPUB/content.opf",
+        "<package><metadata><dc:title>Locked</dc:title></metadata><manifest><item id=\"c1\" href=\"ch1.xhtml\" media-type=\"application/xhtml+xml\"/><item id=\"p1\" href=\"pic.png\" media-type=\"image/png\"/></manifest><spine><itemref idref=\"c1\"/></spine></package>",
+        .Deflated)
+    assert ebook.testsupport.add_entry(mut archive, "EPUB/ch1.xhtml",
+        "<html><body><p>Secret</p></body></html>", .Deflated)
+    assert ebook.testsupport.add_entry(mut archive, "EPUB/pic.png", "secret-png", .Stored)
+    let bytes = archive.to_bytes()
+
+    let parsed = parse_book(bytes)
+    assert !parsed.book.ok && parsed.book.error == "locked"
+    assert !parsed.chapter(0).ok && parsed.chapter(0).error == "locked"
+    assert !parsed.resource("EPUB/pic.png").ok
+        && parsed.resource("EPUB/pic.png").error == "locked"
+    assert chapter_at(bytes, 0).error == "locked"
+}
+
+test "parsed handle recounts a chapter the index budget starved" {
+    // The index counts words under a 256 MiB budget shared by
+    // every chapter's HTML. One ~58 MiB chapter named five times
+    // in the spine spends that budget on its first four places,
+    // so the fifth counts 0 in the index; chapter_at, reading
+    // that place alone, counts its real words, and the handle
+    // must answer the same. The padding is a comment, so the
+    // book file itself stays tiny.
+    let archive = zip.Archive.new()
+    assert ebook.testsupport.add_entry(mut archive, "mimetype", "application/epub+zip", .Stored)
+    assert ebook.testsupport.add_entry(mut archive, "META-INF/container.xml",
+        "<container><rootfiles><rootfile full-path=\"EPUB/content.opf\"/></rootfiles></container>",
+        .Deflated)
+    assert ebook.testsupport.add_entry(mut archive, "EPUB/content.opf",
+        "<package><metadata><dc:title>Fat Book</dc:title></metadata><manifest><item id=\"c1\" href=\"ch1.xhtml\" media-type=\"application/xhtml+xml\"/></manifest><spine><itemref idref=\"c1\"/><itemref idref=\"c1\"/><itemref idref=\"c1\"/><itemref idref=\"c1\"/><itemref idref=\"c1\"/></spine></package>",
+        .Deflated)
+    let pad = padding(60000)
+    assert ebook.testsupport.add_entry(mut archive, "EPUB/ch1.xhtml",
+        "<html><body><p>Small words.</p><!--$pad--></body></html>",
+        .Deflated)
+    let bytes = archive.to_bytes()
+
+    let parsed = parse_book(bytes)
+    assert parsed.book.ok
+    assert parsed.book.chapters.len() == 5
+    assert parsed.book.chapters[0].words == 2
+    assert parsed.book.chapters[4].words == 0
+    let got = parsed.chapter(4)
+    let want = chapter_at(bytes, 4)
+    assert got.ok && want.ok
+    assert got.chapter.words == want.chapter.words
+    assert got.chapter.words == 2
+    assert got.chapter.cfi == want.chapter.cfi
+    assert got.chapter.cfi == "epubcfi(/6/10!/2)"
+    assert got.chapter.html.len() == want.chapter.html.len()
+}
+
+test "parsed handle is not_a_book when every spine chapter is missing" {
+    // The spine names a chapter that is not in the archive, so
+    // the light index (and the handle built on it) is
+    // not_a_book, even though a resource is present. The
+    // byte-at-a-time fetches never ask whether any chapter is
+    // there: chapter_at answers not_found and resource_at
+    // still fetches the picture. This is the one malformed
+    // case where handle and single fetches part ways.
+    let archive = zip.Archive.new()
+    assert ebook.testsupport.add_entry(mut archive, "mimetype", "application/epub+zip", .Stored)
+    assert ebook.testsupport.add_entry(mut archive, "META-INF/container.xml",
+        "<container><rootfiles><rootfile full-path=\"EPUB/content.opf\"/></rootfiles></container>",
+        .Deflated)
+    assert ebook.testsupport.add_entry(mut archive, "EPUB/content.opf",
+        "<package><metadata><dc:title>Missing Chapters</dc:title></metadata><manifest><item id=\"c1\" href=\"ch1.xhtml\" media-type=\"application/xhtml+xml\"/><item id=\"p1\" href=\"pic.png\" media-type=\"image/png\"/></manifest><spine><itemref idref=\"c1\"/></spine></package>",
+        .Deflated)
+    assert ebook.testsupport.add_entry(mut archive, "EPUB/pic.png", "png-bytes", .Stored)
+    let bytes = archive.to_bytes()
+
+    let parsed = parse_book(bytes)
+    assert !parsed.book.ok && parsed.book.error == "not_a_book"
+    assert parsed.book.error == open_index(bytes).error
+    assert !parsed.chapter(0).ok
+        && parsed.chapter(0).error == "not_a_book"
+    assert !parsed.resource("EPUB/pic.png").ok
+        && parsed.resource("EPUB/pic.png").error == "not_a_book"
+    assert !chapter_at(bytes, 0).ok
+        && chapter_at(bytes, 0).error == "not_found"
+    let got = resource_at(bytes, "EPUB/pic.png")
+    assert got.ok && got.resource.size == 9
+}

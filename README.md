@@ -95,6 +95,17 @@ Run it from the repo root:
 blood run quickstart.main -- examples/quickstart/sample.epub garden
 ```
 
+Fetching many chapters or resources from one book? Parse it once and
+fetch from the handle instead of handing the bytes back every time:
+
+```blood
+let parsed = ebook.book.parse_book(data)
+if parsed.book.ok {
+    let chapter = parsed.chapter(0)
+    let cover = parsed.resource(parsed.book.cover)
+}
+```
+
 To use the code in your own project, change its `namespace` line to your
 package name.
 
@@ -116,6 +127,7 @@ the filesystem, the network, or a clock.
 | `open_index` | `pub fn open_index(data: [u8]) -> Book` | Light open: everything `open` answers except chapter XHTML and resource bytes (CBZ page XHTML is generated, so it is still filled in). Chapters carry href, title, linear, word count, CFI, and narration; resources carry path, media type, and size. Fetch the rest with `chapter_at` and `resource_at`. |
 | `chapter_at` | `pub fn chapter_at(data: [u8], index: u64) -> ChapterReply` | One chapter's XHTML by its index in the chapters list an `open` or `open_index` answered with. Chapter numbers are the same in every open mode. Answers `error: "not_found"` when there is no such chapter. |
 | `resource_at` | `pub fn resource_at(data: [u8], path: str) -> ResourceReply` | One resource's bytes by path, base64, a scrambled font already unscrambled. Capped per kind (see Known limits); no 32 MiB ceiling here. Answers `error: "not_found"` when the path is not a listed resource. |
+| `parse_book` | `pub fn parse_book(data: [u8]) -> ParsedBook` | Parse once into a handle for repeated fetches. `parsed.book` is the light index `open_index` answers with; `parsed.chapter(index)` and `parsed.resource(path)` answer what `chapter_at` and `resource_at` answer for the same bytes, without re-reading the container, package document, contents, or encryption file. One malformed case differs: a spine naming chapters, none of which is in the archive (missing or empty), is `"not_a_book"` here, as in `open_index`, and handle fetches answer `"not_a_book"` too, where `chapter_at` answers `"not_found"` and `resource_at` can still fetch a resource that is present, because neither single fetch asks whether any chapter is. The handle copies the archive (its compressed entries, roughly the book file's size), so while the caller still holds the book's bytes, peak memory is roughly twice the book file's size; in a WebAssembly build both copies live in the wasm heap, so they count against its memory ceiling. Drop the bytes, or the handle when the book closes, to give one copy back. A failed parse keeps no archive copy. |
 | `raw_entry` | `pub fn raw_entry(data: [u8], req: RawEntryRequest) -> RawEntryReply` | One already-known ZIP entry, read directly without re-parsing container, package metadata, or contents. Refuses DRM-locked archives (`"locked"`) before reading any entry. `req.kind` is `"chapter"` (text decoded under the 64 MiB chapter cap; `text` set, `data` empty) or `"resource"` (bytes as base64 in `data`, unscrambled when `req.scheme` is `"idpf"` or `"adobe"` using `req.identifier`; the media type is taken from `req.media_type`, inferred from `req.path` / `req.scheme` when empty). Any other `kind` answers `"unknown_kind"`. Its lock check reads `encryption.xml` only, not the manifest media types that `open` also checks. |
 
 `Options` has two fields: `pub resources: bool` and `pub words: bool`.
@@ -149,6 +161,8 @@ Vec<Landmark>`, `page_list: Vec<PageMark>`, `narration_class: str`,
 - `ResourceReply`: `ok`, `error`, `resource: Resource`.
 - `RawEntryReply`: `ok`, `error`, `text`, `data`, `size: u64`.
 - `RawEntryRequest`: `path`, `kind`, `media_type`, `scheme`, `identifier`.
+- `ParsedBook`: `book: Book`, plus `chapter(index) -> ChapterReply` and
+  `resource(path) -> ResourceReply` methods.
 
 ### `ebook.search`: finding words
 
